@@ -16,6 +16,8 @@
 
 私たちもまた、取るに足らないところから始めました。
 
+まずは、みてみましょうか。[GitHub Pages](https://eijwat.github.io/Code-Art_katsushika_great_wave/)
+
 ---
 
 ## あの波を、どう生かしたか
