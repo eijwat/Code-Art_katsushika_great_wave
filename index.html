@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>神奈川沖浪裏 — 二千の命 | The Great Wave: Two Thousand Lives</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Noto+Serif+JP:wght@200;300;500&display=swap');
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0a0e14;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-family: 'Noto Serif JP', serif;
+    color: #c8d0dc;
+    overflow: hidden;
+  }
+  h1 {
+    font-weight: 200;
+    font-size: clamp(16px, 2.8vw, 26px);
+    letter-spacing: 0.25em;
+    color: #7a8faa;
+    margin-bottom: 5px;
+    opacity: 0;
+    animation: fi 3s ease 0.5s forwards;
+  }
+  .sub {
+    font-size: clamp(9px, 1.2vw, 12px);
+    color: #2e3d52;
+    letter-spacing: 0.5em;
+    margin-bottom: 18px;
+    opacity: 0;
+    animation: fi 3s ease 1.2s forwards;
+  }
+  canvas { display: block; border-radius: 3px; opacity: 0; animation: fi 2s ease 0.1s forwards; }
+  .ctrl {
+    display: flex; gap: 16px; margin-top: 14px; flex-wrap: wrap;
+    justify-content: center; align-items: center;
+    opacity: 0; animation: fi 2s ease 2s forwards;
+  }
+  .ctrl label {
+    font-size: 10px; font-weight: 300; color: #2e3d52;
+    display: flex; align-items: center; gap: 6px; letter-spacing: 0.12em;
+  }
+  input[type="range"] {
+    -webkit-appearance: none; appearance: none;
+    width: 70px; height: 1px; background: #1a2030; outline: none;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 7px; height: 7px; border-radius: 50%;
+    background: #4a6a8a; cursor: pointer;
+  }
+  button {
+    background: transparent; border: 1px solid #1a2030; color: #3a5570;
+    padding: 4px 12px; font-family: 'Noto Serif JP', serif; font-weight: 300;
+    font-size: 10px; letter-spacing: 0.2em; cursor: pointer; border-radius: 2px;
+  }
+  button:hover { border-color: #4a6a8a; color: #8ba4c4; }
+  #emo {
+    position: fixed; bottom: 18px; left: 22px;
+    font-size: 11px; font-weight: 200; color: #2a3648;
+    letter-spacing: 0.3em; opacity: 0; animation: fi 3s ease 4s forwards;
+    transition: color 3s;
+  }
+  .poem {
+    position: fixed; bottom: 18px; right: 22px;
+    font-size: 11px; font-weight: 200; color: #141c28;
+    writing-mode: vertical-rl; letter-spacing: 0.5em; line-height: 2;
+    opacity: 0; animation: fi 4s ease 5s forwards;
+  }
+  @keyframes fi { to { opacity: 1; } }
+</style>
+</head>
+<body>
+<h1>神奈川沖浪裏 — 二千の命</h1>
+<div class="sub">THE GREAT WAVE: TWO THOUSAND LIVES</div>
+<canvas id="c"></canvas>
+<div class="ctrl">
+  <button onclick="rebirth()">再 生</button>
+  <label>息 <input type="range" min="0.2" max="3" step="0.1" value="1" id="sp"></label>
+  <label>記憶 <input type="range" min="0.82" max="0.99" step="0.01" value="0.94" id="fd"></label>
+  <label>絆 <input type="range" min="0" max="1" step="0.05" value="0.35" id="bd"></label>
+  <label>荒波 <input type="range" min="0" max="1" step="0.01" value="0.5" id="fury"></label>
+</div>
+<div id="emo"></div>
+<div class="poem">北斎の目が見た波を<br>二千の命が描く<br>一つとして同じ命はなく<br>しかし波はひとつ</div>
+
+<script>
+const cv = document.getElementById('c');
+const cx = cv.getContext('2d');
+const el = document.getElementById('emo');
+const dpr = window.devicePixelRatio || 1;
+let W, H, parts, ghosts, blooms, t;
+
+// --- Hokusai palette (from the woodblock) ---
+const hokusaiDeep =    [15, 42, 90];
+const hokusaiMid =     [30, 75, 135];
+const hokusaiLight =   [70, 130, 180];
+const hokusaiPale =    [140, 185, 210];
+const hokusaiFoam =    [230, 235, 225];
+const hokusaiCream =   [215, 195, 160];
+const hokusaiSky =     [195, 180, 150];
+const hokusaiDark =    [8, 25, 55];
+
+const palette = [
+  hokusaiDeep, hokusaiMid, hokusaiLight, hokusaiPale,
+  hokusaiFoam, hokusaiDark, hokusaiMid, hokusaiDeep,
+];
+
+// --- Wave geometry: Bezier curves defining the Great Wave shape ---
+// Normalized coordinates (0-1)
+// Main wave: rises from left, curls over at top right
+
+function bezier(pts, t) {
+  // De Casteljau
+  let p = pts.map(q => ({x: q.x, y: q.y}));
+  while (p.length > 1) {
+    const next = [];
+    for (let i = 0; i < p.length - 1; i++) {
+      next.push({
+        x: p[i].x + (p[i+1].x - p[i].x) * t,
+        y: p[i].y + (p[i+1].y - p[i].y) * t,
+      });
+    }
+    p = next;
+  }
+  return p[0];
+}
+
+function bezierTangent(pts, t) {
+  const dt = 0.002;
+  const a = bezier(pts, Math.max(0, t - dt));
+  const b = bezier(pts, Math.min(1, t + dt));
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const len = Math.sqrt(dx*dx + dy*dy) || 1;
+  return {x: dx/len, y: dy/len};
+}
+
+// Great wave body
+const waveMain = [
+  {x: -0.05, y: 0.85},
+  {x: 0.10, y: 0.80},
+  {x: 0.18, y: 0.55},
+  {x: 0.25, y: 0.22},
+  {x: 0.38, y: 0.08},
+  {x: 0.52, y: 0.10},
+  {x: 0.58, y: 0.22},
+  {x: 0.55, y: 0.45},
+];
+
+// The curling crest (the claw)
+const waveCrest = [
+  {x: 0.38, y: 0.08},
+  {x: 0.45, y: 0.03},
+  {x: 0.55, y: 0.05},
+  {x: 0.62, y: 0.15},
+  {x: 0.60, y: 0.30},
+  {x: 0.52, y: 0.42},
+];
+
+// The spray fingers (Hokusai's famous claws)
+const sprayFingers = [
+  [{x: 0.48, y: 0.04}, {x: 0.54, y: -0.02}, {x: 0.60, y: 0.02}],
+  [{x: 0.52, y: 0.06}, {x: 0.60, y: 0.00}, {x: 0.65, y: 0.08}],
+  [{x: 0.55, y: 0.09}, {x: 0.64, y: 0.04}, {x: 0.68, y: 0.14}],
+  [{x: 0.44, y: 0.05}, {x: 0.50, y: -0.03}, {x: 0.57, y: 0.01}],
+  [{x: 0.42, y: 0.07}, {x: 0.47, y: -0.01}, {x: 0.54, y: 0.03}],
+];
+
+// Secondary wave (right side)
+const waveSecondary = [
+  {x: 0.62, y: 0.90},
+  {x: 0.70, y: 0.70},
+  {x: 0.78, y: 0.45},
+  {x: 0.85, y: 0.30},
+  {x: 0.92, y: 0.25},
+  {x: 0.98, y: 0.35},
+];
+
+// Third smaller wave (far right)
+const waveThird = [
+  {x: 0.88, y: 0.88},
+  {x: 0.92, y: 0.72},
+  {x: 0.96, y: 0.55},
+  {x: 1.02, y: 0.45},
+];
+
+// Trough (the valley between waves)
+const waveTrough = [
+  {x: 0.48, y: 0.70},
+  {x: 0.55, y: 0.75},
+  {x: 0.62, y: 0.80},
+  {x: 0.65, y: 0.90},
+];
+
+// Fuji (small triangle, particles orbit slowly)
+const fujiCenter = {x: 0.72, y: 0.58};
+
+const allCurves = [
+  { pts: waveMain, weight: 5, type: 'wave' },
+  { pts: waveCrest, weight: 4, type: 'crest' },
+  { pts: waveSecondary, weight: 3, type: 'wave' },
+  { pts: waveThird, weight: 1.5, type: 'wave' },
+  { pts: waveTrough, weight: 1.5, type: 'trough' },
+];
+
+// Pick a random spawn point weighted by curves
+function spawnPoint() {
+  const totalW = allCurves.reduce((s, c) => s + c.weight, 0);
+  let r = Math.random() * totalW;
+  for (const c of allCurves) {
+    r -= c.weight;
+    if (r <= 0) {
+      const t = Math.random();
+      const p = bezier(c.pts, t);
+      const tang = bezierTangent(c.pts, t);
+      // Spread perpendicular to curve
+      const spread = (Math.random() - 0.5) * 0.08;
+      return {
+        x: p.x + tang.y * spread,
+        y: p.y - tang.x * spread,
+        type: c.type,
+        curveT: t,
+        tang,
+      };
+    }
+  }
+  const t = Math.random();
+  const p = bezier(waveMain, t);
+  return { x: p.x, y: p.y, type: 'wave', curveT: t, tang: {x:1,y:0} };
+}
+
+// Spray particle (for finger tips)
+function spawnSpray() {
+  const finger = sprayFingers[Math.floor(Math.random() * sprayFingers.length)];
+  const t = Math.random();
+  const p = bezier(finger, t);
+  return {
+    x: p.x + (Math.random()-0.5)*0.02,
+    y: p.y + (Math.random()-0.5)*0.02,
+    type: 'spray',
+    curveT: t,
+    tang: bezierTangent(finger, t),
+  };
+}
+
+// --- Flow field: combines wave structure with turbulence ---
+function flowField(nx, ny, time, fury) {
+  // Base flow: follow wave curves (leftward curl at top, rightward push at bottom)
+  const height = 1 - ny; // 0 at bottom, 1 at top
+  const inWaveZone = nx < 0.65 && ny < 0.5; // near the great wave
+  const inCrest = nx > 0.35 && nx < 0.65 && ny < 0.2;
+  const inTrough = ny > 0.6;
+
+  let fx = 0, fy = 0;
+
+  // Main circular flow of the great wave
+  const wcx = 0.45, wcy = 0.30; // wave center
+  const dx = nx - wcx, dy = ny - wcy;
+  const dist = Math.sqrt(dx*dx + dy*dy);
+  const circularStrength = Math.exp(-dist * 3) * 2.5;
+  // Clockwise rotation (wave curls over to the right, down, then back)
+  fx += -dy * circularStrength;
+  fy += dx * circularStrength;
+
+  // Upward surge on the left face of the wave
+  if (nx < 0.4 && ny > 0.2) {
+    const surge = (0.4 - nx) * (ny - 0.2) * 6;
+    fy -= surge;
+    fx += surge * 0.3;
+  }
+
+  // Crest: strong rightward and downward curl
+  if (inCrest) {
+    fx += 1.5;
+    fy += (0.2 - ny) * 3;
+  }
+
+  // Spray: explosive outward at fingertips
+  if (nx > 0.42 && nx < 0.7 && ny < 0.15) {
+    const sprayForce = (0.15 - ny) * fury * 8;
+    fx += Math.cos(time * 2 + nx * 10) * sprayForce;
+    fy -= sprayForce * 0.5;
+  }
+
+  // Trough: rightward and slightly down
+  if (inTrough) {
+    fx += 0.5;
+    fy += 0.1;
+  }
+
+  // Secondary wave: smaller circular flow
+  const w2cx = 0.85, w2cy = 0.45;
+  const dx2 = nx - w2cx, dy2 = ny - w2cy;
+  const dist2 = Math.sqrt(dx2*dx2 + dy2*dy2);
+  fx += -dy2 * Math.exp(-dist2 * 4) * 1.2;
+  fy += dx2 * Math.exp(-dist2 * 4) * 1.2;
+
+  // Fuji: calm zone, slight inward pull
+  const dxf = nx - fujiCenter.x, dyf = ny - fujiCenter.y;
+  const distF = Math.sqrt(dxf*dxf + dyf*dyf);
+  if (distF < 0.12) {
+    fx -= dxf * 0.5;
+    fy -= dyf * 0.5;
+    // Dampen velocity near Fuji
+    fx *= 0.3;
+    fy *= 0.3;
+  }
+
+  // Turbulence (fury-dependent)
+  const turb = fury * 0.8;
+  fx += Math.sin(nx * 15 + time * 1.5) * turb;
+  fy += Math.cos(ny * 12 - time * 1.2) * turb;
+  fx += Math.sin((nx + ny) * 20 + time * 0.8) * turb * 0.5;
+
+  // Gravity pull toward wave body (keep particles from drifting too far)
+  fy += (0.5 - ny) * 0.08;
+
+  return [fx, fy];
+}
+
+// --- Emotion system (inherited from Samsara) ---
+let emotion = 0, emotionTarget = 0, birthCount = 0, deathCount = 0;
+const emoNames = [
+  { r: [-1, -0.5], ja: '嵐の底' },
+  { r: [-0.5, -0.2], ja: '暗 潮' },
+  { r: [-0.2, -0.05], ja: '引き波' },
+  { r: [-0.05, 0.05], ja: '富士の静' },
+  { r: [0.05, 0.2], ja: '潮 騒' },
+  { r: [0.2, 0.5], ja: '白 波' },
+  { r: [0.5, 1], ja: '怒 濤' },
+];
+
+class Ghost {
+  constructor(x, y, c, s, type) {
+    this.x = x; this.y = y; this.c = c; this.s = s;
+    this.life = 0; this.ml = 50 + Math.random() * 70;
+    this.type = type;
+    if (type === 'spray') {
+      this.vx = (Math.random()-0.5) * 3;
+      this.vy = -1 - Math.random() * 2;
+    } else {
+      this.vx = (Math.random()-0.5) * 0.5;
+      this.vy = -0.2 - Math.random() * 0.3;
+    }
+  }
+  update() {
+    this.life++;
+    this.x += this.vx; this.y += this.vy;
+    this.vy *= 0.98;
+    if (this.type === 'spray') { this.vy += 0.03; this.vx *= 0.97; }
+    return this.life < this.ml;
+  }
+  draw() {
+    const age = this.life / this.ml;
+    const a = (1 - age) * (this.type === 'spray' ? 0.5 : 0.25);
+    const [r, g, b] = this.c;
+    cx.fillStyle = `rgba(${r},${g},${b},${a})`;
+    cx.beginPath();
+    cx.arc(this.x, this.y, this.s * (1 + age * 1.5), 0, Math.PI * 2);
+    cx.fill();
+  }
+}
+
+class Bloom {
+  constructor(x, y) {
+    this.x = x; this.y = y; this.life = 0; this.ml = 30 + Math.random() * 20;
+  }
+  update() { this.life++; return this.life < this.ml; }
+  draw() {
+    const age = this.life / this.ml;
+    const a = (1 - age) * 0.1;
+    cx.strokeStyle = `rgba(230,235,225,${a})`;
+    cx.lineWidth = 0.4;
+    cx.beginPath();
+    cx.arc(this.x, this.y, 4 + age * 25, 0, Math.PI * 2);
+    cx.stroke();
+  }
+}
+
+function lerpC(a, b, t) {
+  return [Math.round(a[0]+(b[0]-a[0])*t), Math.round(a[1]+(b[1]-a[1])*t), Math.round(a[2]+(b[2]-a[2])*t)];
+}
+
+function depthColor(ny, life, maxLife, type) {
+  const age = life / maxLife;
+  // Deeper water = darker blue, surface = lighter, foam = white
+  const depth = ny; // 0=top, 1=bottom
+  let color;
+  if (type === 'spray') {
+    color = Math.random() < 0.4 ? hokusaiFoam : hokusaiPale;
+  } else if (type === 'crest') {
+    color = depth < 0.15
+      ? (Math.random() < 0.5 ? hokusaiFoam : hokusaiPale)
+      : hokusaiLight;
+  } else if (type === 'trough') {
+    color = lerpC(hokusaiMid, hokusaiDark, depth * 0.5);
+  } else {
+    // Wave body: gradient from dark at base to light at crest
+    if (depth < 0.3) color = lerpC(hokusaiLight, hokusaiFoam, (0.3 - depth) / 0.3);
+    else if (depth < 0.6) color = lerpC(hokusaiMid, hokusaiLight, (0.6 - depth) / 0.3);
+    else color = lerpC(hokusaiDeep, hokusaiMid, (1 - depth) / 0.4);
+  }
+  // Age: fade toward deep
+  if (age > 0.7) {
+    color = lerpC(color, hokusaiDark, (age - 0.7) / 0.3 * 0.4);
+  }
+  // Emotional tint
+  if (emotion > 0.2) {
+    color = lerpC(color, hokusaiFoam, (emotion - 0.2) * 0.2);
+  } else if (emotion < -0.2) {
+    color = lerpC(color, hokusaiDark, (-emotion - 0.2) * 0.3);
+  }
+  return color;
+}
+
+class Particle {
+  constructor() { this.init(true); }
+  init(silent) {
+    const isSpray = Math.random() < 0.15;
+    const sp = isSpray ? spawnSpray() : spawnPoint();
+    this.x = sp.x * W; this.y = sp.y * H;
+    this.vx = sp.tang.x * (1 + Math.random()) * (isSpray ? 3 : 1);
+    this.vy = sp.tang.y * (1 + Math.random()) * (isSpray ? 3 : 1);
+    this.life = 0;
+    this.maxLife = isSpray ? (40 + Math.random() * 80) : (150 + Math.random() * 500);
+    this.size = isSpray ? (0.3 + Math.random() * 1.5) : (0.5 + Math.random() * 2.5);
+    this.phase = Math.random() * Math.PI * 2;
+    this.type = sp.type;
+    this.born = !silent;
+    if (!silent) birthCount++;
+  }
+  update(dt) {
+    const sp = parseFloat(document.getElementById('sp').value);
+    const fury = parseFloat(document.getElementById('fury').value);
+    const nx = this.x / W, ny = this.y / H;
+
+    const [fx, fy] = flowField(nx, ny, t * sp, fury);
+
+    const joyLift = emotion > 0 ? emotion * Math.sin(t * sp + this.phase) * 0.3 : 0;
+    const sorrowDrag = emotion < 0 ? 1 + (-emotion) * 0.2 : 1;
+
+    // Wave breathing: periodic surge
+    const breathCycle = Math.sin(t * 0.06 * sp) * 0.3 + Math.sin(t * 0.023 * sp) * 0.2;
+    const breathForce = breathCycle * (nx < 0.5 ? 1.5 : 0.5);
+
+    this.vx += (fx + breathForce * 0.3) * 0.13;
+    this.vy += (fy + joyLift - breathForce * 0.5) * 0.13;
+    this.vx *= 0.93 / sorrowDrag;
+    this.vy *= 0.93 / sorrowDrag;
+
+    // Spray: extra gravity and drag
+    if (this.type === 'spray') {
+      this.vy += 0.04;
+      this.vx *= 0.98;
+    }
+
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+    this.life += dt;
+
+    this.color = depthColor(ny, this.life, this.maxLife, this.type);
+
+    if (this.life > this.maxLife || this.x < -40 || this.x > W + 40 || this.y < -40 || this.y > H + 40) {
+      ghosts.push(new Ghost(this.x, this.y, this.color, this.size, this.type));
+      deathCount++;
+      this.init(false);
+    }
+  }
+  draw() {
+    const age = this.life / this.maxLife;
+    let alpha;
+    if (age < 0.05) alpha = age / 0.05;
+    else if (age > 0.8) {
+      alpha = (1 - age) / 0.2;
+      alpha = Math.max(0, alpha + Math.sin(this.life * 0.3) * 0.15 * (1 - alpha));
+    } else alpha = 1;
+
+    const breathe = 0.75 + 0.25 * Math.sin(this.life * 0.02 + this.phase);
+    const a = Math.min(1, alpha * breathe * 0.9);
+    const [r, g, b] = this.color;
+    cx.fillStyle = `rgba(${r},${g},${b},${a})`;
+
+    let s = this.size;
+    if (this.type === 'spray') {
+      s *= (1 - age * 0.6); // spray shrinks
+    } else {
+      s *= (0.8 + 0.4 * Math.sin(age * Math.PI));
+    }
+    if (age < 0.05) s *= (0.5 + age / 0.05 * 0.5);
+
+    cx.beginPath();
+    cx.arc(this.x, this.y, Math.max(0.2, s), 0, Math.PI * 2);
+    cx.fill();
+
+    // Birth glow
+    if (this.born && age < 0.06) {
+      const ba = (1 - age / 0.06) * 0.12;
+      cx.strokeStyle = `rgba(230,235,225,${ba})`;
+      cx.lineWidth = 0.3;
+      cx.beginPath();
+      cx.arc(this.x, this.y, s + 3 + age * 40, 0, Math.PI * 2);
+      cx.stroke();
+    }
+  }
+}
+
+function drawBonds() {
+  const bd = parseFloat(document.getElementById('bd').value);
+  if (bd < 0.05) return;
+  const thr = 25 + bd * 25;
+  const max = Math.floor(60 * bd);
+  let drawn = 0;
+  const step = Math.max(1, Math.floor(parts.length / 250));
+  for (let i = 0; i < parts.length && drawn < max; i += step) {
+    const p1 = parts[i];
+    for (let j = i + step; j < parts.length && drawn < max; j += step) {
+      const p2 = parts[j];
+      const dx = p1.x - p2.x, dy = p1.y - p2.y;
+      const d = Math.sqrt(dx*dx + dy*dy);
+      if (d < thr && d > 2) {
+        const a = (1 - d/thr) * 0.1 * bd;
+        const mc = lerpC(p1.color, p2.color, 0.5);
+        cx.strokeStyle = `rgba(${mc[0]},${mc[1]},${mc[2]},${a})`;
+        cx.lineWidth = 0.3;
+        cx.beginPath();
+        cx.moveTo(p1.x, p1.y);
+        cx.lineTo(p2.x, p2.y);
+        cx.stroke();
+        drawn++;
+      }
+    }
+  }
+}
+
+// --- Draw Fuji (static, tiny, serene) ---
+function drawFuji() {
+  const fcx = fujiCenter.x * W;
+  const fcy = fujiCenter.y * H;
+  const fh = H * 0.10;
+  const fw = W * 0.06;
+
+  // Fuji: presence without form — only a quiet glow
+  const ga = 0.02 + Math.sin(t * 0.05) * 0.01;
+  cx.fillStyle = `rgba(215,195,160,${ga})`;
+  cx.beginPath();
+  cx.arc(fcx, fcy, fh * 1.5, 0, Math.PI * 2);
+  cx.fill();
+}
+
+function drawWaveGuides() {
+  // Very faint guide lines showing wave structure
+  const a = 0.015;
+  cx.strokeStyle = `rgba(70,130,180,${a})`;
+  cx.lineWidth = 0.5;
+
+  for (const curve of allCurves) {
+    cx.beginPath();
+    for (let i = 0; i <= 60; i++) {
+      const p = bezier(curve.pts, i / 60);
+      if (i === 0) cx.moveTo(p.x * W, p.y * H);
+      else cx.lineTo(p.x * W, p.y * H);
+    }
+    cx.stroke();
+  }
+}
+
+let lastEmo = 0;
+
+function sz() {
+  W = Math.min(window.innerWidth - 40, 1020);
+  H = Math.min(W * 0.618, 540);
+  cv.width = W * dpr; cv.height = H * dpr;
+  cv.style.width = W + 'px'; cv.style.height = H + 'px';
+  cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function rebirth() {
+  t = 0; emotion = 0; emotionTarget = 0;
+  birthCount = 0; deathCount = 0;
+  parts = []; ghosts = []; blooms = [];
+  for (let i = 0; i < 2000; i++) parts.push(new Particle());
+  cx.fillStyle = '#0a0e14';
+  cx.fillRect(0, 0, W, H);
+}
+
+function loop() {
+  const fd = parseFloat(document.getElementById('fd').value);
+  const sp = parseFloat(document.getElementById('sp').value);
+
+  // Background: Hokusai sky-ish
+  const bgR = Math.round(10 + (emotion > 0 ? emotion * 5 : 0));
+  const bgG = Math.round(14 + (emotion > 0 ? emotion * 4 : emotion));
+  const bgB = Math.round(20 + (emotion < 0 ? -emotion * 8 : 0));
+  cx.fillStyle = `rgba(${bgR},${bgG},${bgB},${1 - fd})`;
+  cx.fillRect(0, 0, W, H);
+
+  t += 0.016;
+
+  // Emotion cycle (ocean moods)
+  const cycle = Math.sin(t * 0.035) * 0.35 + Math.sin(t * 0.019) * 0.3 + Math.sin(t * 0.067) * 0.2;
+  if (t - lastEmo > 0.5) {
+    const lb = (birthCount - deathCount) / Math.max(1, birthCount + deathCount);
+    emotionTarget = cycle * 0.6 + lb * 0.3;
+    emotionTarget = Math.max(-1, Math.min(1, emotionTarget));
+    lastEmo = t;
+    birthCount = Math.floor(birthCount * 0.8);
+    deathCount = Math.floor(deathCount * 0.8);
+  }
+  emotion += (emotionTarget - emotion) * 0.008;
+
+  drawFuji();
+  drawWaveGuides();
+
+  let newBirths = [];
+  for (const p of parts) {
+    p.update(1);
+    if (p.born && p.life < 3) newBirths.push(p);
+  }
+
+  for (let i = 0; i < newBirths.length; i++) {
+    for (let j = i + 1; j < newBirths.length; j++) {
+      const dx = newBirths[i].x - newBirths[j].x;
+      const dy = newBirths[i].y - newBirths[j].y;
+      if (dx*dx + dy*dy < 1800) {
+        blooms.push(new Bloom(
+          (newBirths[i].x + newBirths[j].x) / 2,
+          (newBirths[i].y + newBirths[j].y) / 2
+        ));
+      }
+    }
+  }
+
+  drawBonds();
+  for (const p of parts) p.draw();
+  ghosts = ghosts.filter(g => { g.draw(); return g.update(); });
+  blooms = blooms.filter(b => { b.draw(); return b.update(); });
+
+  // Extra foam at wave crest
+  const fury = parseFloat(document.getElementById('fury').value);
+  if (Math.random() < 0.04 + fury * 0.04 + (emotion > 0 ? emotion * 0.02 : 0)) {
+    const ft = 0.3 + Math.random() * 0.4;
+    const fp = bezier(waveCrest, ft);
+    const fx = fp.x * W + (Math.random()-0.5) * 20;
+    const fy = fp.y * H + (Math.random()-0.5) * 15;
+    const fa = 0.3 + fury * 0.3;
+    cx.fillStyle = `rgba(230,235,225,${fa})`;
+    cx.beginPath();
+    cx.arc(fx, fy, 0.5 + Math.random() * 2, 0, Math.PI * 2);
+    cx.fill();
+  }
+
+  const en = emoNames.find(e => emotion >= e.r[0] && emotion < e.r[1]);
+  if (en) {
+    el.textContent = en.ja;
+    const hue = emotion < 0 ? 215 + emotion * 15 : 215 - emotion * 180;
+    el.style.color = `hsl(${hue}, 25%, ${Math.round(32 + (emotion+1)*12)}%)`;
+  }
+
+  requestAnimationFrame(loop);
+}
+
+sz();
+window.addEventListener('resize', () => { sz(); rebirth(); });
+rebirth();
+loop();
+</script>
+</body>
+</html>
